@@ -1,3 +1,8 @@
+import contextlib
+import io
+import json
+import os
+import tempfile
 import threading
 import unittest
 from http.server import BaseHTTPRequestHandler, HTTPServer
@@ -61,6 +66,15 @@ class UrlTests(unittest.TestCase):
             auditor.normalise_url("ftp://example.com")
 
 
+class ReportTests(unittest.TestCase):
+    def test_html_report_escapes_text_from_the_site(self):
+        finding = auditor.Finding("low", "Cookie '<script>alert(1)</script>'", "")
+        page = auditor.as_html([{"url": "https://example.com/?<b>", "score": 95, "findings": [finding]}])
+        self.assertNotIn("<script>", page)
+        self.assertNotIn("?<b>", page)
+        self.assertIn("&lt;script&gt;", page)
+
+
 class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         if self.path == "/loop":
@@ -96,6 +110,24 @@ class LocalServerTests(unittest.TestCase):
         self.assertIn("Site does not use HTTPS", titles(findings))
         self.assertIn("Cookie 'session'", titles(findings))
         self.assertLess(auditor.score(findings), 100)
+
+    def test_security_txt(self):
+        self.assertIn("security.txt", titles(auditor.check_security_txt(self.base)))
+
+    def test_several_sites_and_html_report(self):
+        output = io.StringIO()
+        with tempfile.TemporaryDirectory() as folder:
+            report = os.path.join(folder, "report.html")
+            with contextlib.redirect_stdout(output), contextlib.redirect_stderr(io.StringIO()):
+                code = auditor.main([self.base, self.base + "/old", "--json", "--html", report])
+            with open(report, encoding="utf-8") as saved:
+                self.assertIn(self.base + "/new", saved.read())
+        self.assertEqual(code, 1)
+        self.assertEqual(len(json.loads(output.getvalue())), 2)
+
+    def test_site_that_cannot_be_reached(self):
+        with contextlib.redirect_stderr(io.StringIO()):
+            self.assertEqual(auditor.main(["http://127.0.0.1:1"]), 2)
 
     def test_redirect_loop_stops(self):
         with self.assertRaises(ValueError):

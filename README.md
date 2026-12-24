@@ -8,7 +8,9 @@ The check is passive: it opens the page the way a browser does and reads the ans
 
 ```bash
 python auditor.py example.com
-python auditor.py https://example.com --json
+python auditor.py example.com example.org          # several sites
+python auditor.py example.com --html report.html   # save a report to open in a browser
+python auditor.py example.com --json               # for other programs
 ```
 
 Example:
@@ -29,13 +31,14 @@ Score: 95/100
 | HTTPS | HTTPS is used, HTTP redirects to it, the certificate is trusted and not about to expire |
 | Headers | HSTS, Content-Security-Policy, framing protection, `nosniff`, Referrer-Policy |
 | Cookies | `Secure`, `HttpOnly` and `SameSite` flags |
+| Contact | A `security.txt` file for security reports |
 | Information leaks | Version numbers in the `Server` and `X-Powered-By` headers |
 
-Each finding takes points off: high 25, medium 10, low 5. The exit code is 1 when there is a high finding, 2 when the site could not be checked, and 0 otherwise, so the tool can run in a build pipeline.
+Each finding takes points off: high 25, medium 10, low 5, info 0. The exit code is 1 when there is a high finding, 2 when a site could not be checked, and 0 otherwise, so the tool can run in a build pipeline.
 
 ## Limits
 
-It looks at one page, and a good score does not prove a site is secure. It does not look for bugs such as SQL injection or broken access control.
+It looks at one page of each site, and a good score does not prove a site is secure. It does not look for bugs such as SQL injection or broken access control.
 
 ## Tests
 

@@ -5,6 +5,7 @@ answers. It does not attack, guess passwords or scan ports.
 """
 
 import argparse
+import html
 import http.client
 import json
 import socket
@@ -187,6 +188,19 @@ def check_certificate(url):
     return findings
 
 
+def check_security_txt(url):
+    """Look for the file that tells people where to report security problems."""
+    parts = urlsplit(url)
+    try:
+        page = follow(f"{parts.scheme}://{parts.netloc}/.well-known/security.txt")[-1]
+    except (OSError, ValueError, http.client.HTTPException):
+        return []
+    if page.status == 200 and (page.get("content-type") or "").startswith("text/plain"):
+        return []
+    return [Finding("info", "No security.txt file",
+                    "Add /.well-known/security.txt with a contact for security reports.")]
+
+
 def audit(url):
     """Run every check. Returns the final URL and the findings."""
     try:
@@ -196,6 +210,7 @@ def audit(url):
                              "Install a valid certificate for this domain.")]
     findings = check_https(url) + check_certificate(response.url)
     findings += check_headers(response) + check_cookies(response)
+    findings += check_security_txt(response.url)
     if response.status >= 400:
         findings.append(Finding(
             "info", f"The site answered with status {response.status}",
@@ -207,30 +222,87 @@ def score(findings):
     return max(0, 100 - sum(POINTS[finding.severity] for finding in findings))
 
 
+def as_text(results):
+    lines = []
+    for result in results:
+        lines += [result["url"], f"Score: {result['score']}/100", ""]
+        for item in result["findings"]:
+            lines.append(f"[{item.severity.upper():6}] {item.title}")
+            if item.advice:
+                lines.append(f"         {item.advice}")
+        lines.append("")
+    return "\n".join(lines)
+
+
+def as_html(results):
+    """Build a one-file report. Text from the site is escaped before it is shown."""
+    sections = []
+    for result in results:
+        rows = "".join(
+            f'<tr><td class="{item.severity}">{item.severity}</td>'
+            f"<td>{html.escape(item.title)}<br><small>{html.escape(item.advice)}</small></td></tr>"
+            for item in result["findings"])
+        sections.append(f"<h2>{html.escape(result['url'])}</h2>"
+                        f"<p>Score: <b>{result['score']}/100</b></p><table>{rows}</table>")
+    created = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
+    return f"""<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Website security report</title>
+<style>
+body {{ font: 16px/1.5 system-ui, sans-serif; max-width: 800px; margin: 2rem auto; padding: 0 1rem; color: #1c2430; }}
+h2 {{ overflow-wrap: anywhere; }}
+table {{ border-collapse: collapse; width: 100%; }}
+td {{ border-top: 1px solid #d9dee5; padding: .6rem; vertical-align: top; overflow-wrap: anywhere; }}
+td:first-child {{ width: 5rem; font-weight: 600; }}
+small {{ color: #55606e; }}
+.high {{ color: #b3261e; }} .medium {{ color: #8a5300; }} .low {{ color: #1f5fa8; }} .info {{ color: #55606e; }}
+</style>
+</head>
+<body>
+<h1>Website security report</h1>
+<p>Created {created}. Passive check of one page per site.</p>
+{"".join(sections)}
+</body>
+</html>
+"""
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(
         description="Passive check of a website's basic security settings.")
-    parser.add_argument("url", help="for example example.com or https://example.com")
+    parser.add_argument("urls", nargs="+", metavar="url",
+                        help="for example example.com or https://example.com")
     parser.add_argument("--json", action="store_true", help="print the result as JSON")
+    parser.add_argument("--html", metavar="FILE", help="also save an HTML report")
     options = parser.parse_args(argv)
 
-    try:
-        final_url, findings = audit(normalise_url(options.url))
-    except (OSError, ValueError, http.client.HTTPException) as error:
-        print(f"Could not check {options.url}: {error}", file=sys.stderr)
-        return 2
+    results = []
+    for text in options.urls:
+        try:
+            final_url, findings = audit(normalise_url(text))
+        except (OSError, ValueError, http.client.HTTPException) as error:
+            print(f"Could not check {text}: {error}", file=sys.stderr)
+            continue
+        findings.sort(key=lambda finding: list(POINTS).index(finding.severity))
+        results.append({"url": final_url, "score": score(findings), "findings": findings})
 
-    findings.sort(key=lambda finding: list(POINTS).index(finding.severity))
     if options.json:
-        print(json.dumps({"url": final_url, "score": score(findings),
-                          "findings": [asdict(item) for item in findings]}, indent=2))
-    else:
-        print(f"{final_url}\nScore: {score(findings)}/100\n")
-        for item in findings:
-            print(f"[{item.severity.upper():6}] {item.title}")
-            if item.advice:
-                print(f"         {item.advice}")
-    return 1 if any(item.severity == "high" for item in findings) else 0
+        print(json.dumps([{**result, "findings": [asdict(item) for item in result["findings"]]}
+                          for result in results], indent=2))
+    elif results:
+        print(as_text(results))
+    if options.html and results:
+        with open(options.html, "w", encoding="utf-8") as report:
+            report.write(as_html(results))
+        print(f"Report saved to {options.html}", file=sys.stderr)
+
+    if len(results) < len(options.urls):
+        return 2
+    return int(any(item.severity == "high"
+                   for result in results for item in result["findings"]))
 
 
 if __name__ == "__main__":
